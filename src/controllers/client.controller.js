@@ -252,3 +252,55 @@ exports.activate = async (req, res) => {
     })
   }
 }
+
+// ==============================
+// UPDATE LOKASI CLIENT (lat/lng manual)
+// Dipakai saat titik di peta meleset/perlu disesuaikan — operator pilih
+// titik baru di peta, frontend kirim koordinatnya ke sini. Sama seperti
+// setInactive/activate: ditulis ke Firestore LANGSUNG (tanpa write-guard
+// 2 menit), karena ini aksi eksplisit user yang harus tersimpan saat itu
+// juga, bukan heartbeat berkala yang boleh ditunda.
+// ==============================
+exports.updateLocation = async (req, res) => {
+  try {
+    const { id } = req.params
+    const { lat, lng } = req.body
+
+    if (!isValidNumber(lat) || !isValidNumber(lng)) {
+      return res.status(400).json({
+        success: false,
+        message: 'lat dan lng wajib berupa angka valid'
+      })
+    }
+
+    const existing = getClientState(id) || await db.collection('clients').doc(id).get().then(d => d.exists ? { client_id: id, ...d.data() } : null)
+
+    if (!existing) {
+      return res.status(404).json({
+        success: false,
+        message: 'client tidak ditemukan'
+      })
+    }
+
+    const patch = { lat: Number(lat), lng: Number(lng) }
+
+    // 🔥 Update memory dulu (realtime source)
+    setClientState({ ...existing, client_id: id, ...patch })
+
+    // 🔥 Persist ke Firestore langsung — lihat catatan di atas.
+    await updateClientMetaImmediate(id, patch)
+
+    return res.json({
+      success: true,
+      data: { client_id: id, ...patch }
+    })
+
+  } catch (err) {
+    console.error('[UPDATE_LOCATION_ERROR]', err)
+
+    return res.status(500).json({
+      success: false,
+      message: 'internal error'
+    })
+  }
+}

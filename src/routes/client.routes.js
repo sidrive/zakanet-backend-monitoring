@@ -10,5 +10,6 @@ router.post('/', apiKeyAuth, controller.createClient)
 router.get('/', controller.getClients)
 router.patch('/:id/inactive', apiKeyAuth, controller.setInactive)
 router.patch('/:id/activate', apiKeyAuth, controller.activate)
+router.patch('/:id/location', apiKeyAuth, controller.updateLocation)
 
 module.exports = router
