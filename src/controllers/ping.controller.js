@@ -4,6 +4,7 @@ const {
 } = require('../services/state.service')
 
 const { updateClientMeta, updateClientMetaImmediate, addClientLog } = require('../services/firestore.service')
+const { recordStatusEvent } = require('../services/status-event.service')
 const { getFirestore } = require('firebase-admin/firestore')
 
 const MIN_INTERVAL = 5000          // 5 detik rate limit
@@ -226,6 +227,14 @@ exports.receivePing = async (req, res) => {
         last_sync: now,
         offline_since,
       })
+      // ── STATUS EVENT (histori untuk /api/clients/stats) ──
+      // Hanya saat status SEBELUMNYA sudah teramati (prev ada) — ping pertama
+      // client baru tidak mencatat "offline→online" palsu, karena status awal
+      // 'offline' itu asumsi default, bukan hasil observasi (stats
+      // merekonstruksi client tanpa event dari status sekarang).
+      if (prev) {
+        await recordStatusEvent(client_id, prev.status, status)
+      }
     } else if (shouldSync) {
       await updateClientMeta(client_id, {
         status,

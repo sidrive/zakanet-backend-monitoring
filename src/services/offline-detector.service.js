@@ -1,5 +1,6 @@
 const { getAllClientStates, forceOffline, setClientState } = require('./state.service')
 const { updateClientMetaImmediate } = require('./firestore.service')
+const { recordStatusEvent } = require('./status-event.service')
 
 const OFFLINE_THRESHOLD = 15000 // 15 detik
 const CHECK_INTERVAL = 10000    // cek tiap 10 detik
@@ -42,6 +43,9 @@ function startOfflineDetector() {
           last_sync: now,
           offline_since: now
         })
+
+        // ── STATUS EVENT (histori untuk /api/clients/stats) ──
+        await recordStatusEvent(client.client_id, client.status, 'offline')
       }
     }
 

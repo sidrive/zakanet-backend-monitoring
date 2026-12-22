@@ -16,6 +16,10 @@ syncWithFirestore(db)
 const { startOfflineDetector } = require('./services/offline-detector.service')
 startOfflineDetector()
 
+// Retensi koleksi status_events (histori status untuk /api/clients/stats)
+const { startRetentionJob } = require('./services/status-event.service')
+startRetentionJob()
+
 const app = require('./app')
 
 const PORT = process.env.PORT || 3000

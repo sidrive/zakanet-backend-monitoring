@@ -1,4 +1,6 @@
 const { createClient, getAllClients, db, updateClientMetaImmediate } = require('../services/firestore.service')
+const { recordStatusEvent } = require('../services/status-event.service')
+const { getClientStats } = require('../services/client-stats.service')
 const {
   getAllClientStates,
   mergeClientMetadata,
@@ -190,6 +192,10 @@ exports.setInactive = async (req, res) => {
     // otomatis) — ini aksi eksplisit user, harus tersimpan saat itu juga.
     await updateClientMetaImmediate(id, patch)
 
+    // ── STATUS EVENT (histori untuk /api/clients/stats) — periode inactive
+    // dikeluarkan dari perhitungan uptime, jadi transisinya wajib tercatat.
+    await recordStatusEvent(id, existing.status || 'offline', 'inactive')
+
     return res.json({
       success: true,
       data: { client_id: id, ...patch }
@@ -238,6 +244,9 @@ exports.activate = async (req, res) => {
     setClientState({ ...existing, client_id: id, ...patch })
     await updateClientMetaImmediate(id, patch)
 
+    // ── STATUS EVENT (histori untuk /api/clients/stats) ──
+    await recordStatusEvent(id, existing.status || 'inactive', 'offline')
+
     return res.json({
       success: true,
       data: { client_id: id, ...patch }
@@ -246,6 +255,24 @@ exports.activate = async (req, res) => {
   } catch (err) {
     console.error('[ACTIVATE_CLIENT_ERROR]', err)
 
+    return res.status(500).json({
+      success: false,
+      message: 'internal error'
+    })
+  }
+}
+
+// ==============================
+// GET STATISTIK CLIENT (uptime + insiden per window jam)
+// Kontrak: docs/handoff/kiosk-data-api.md §2 di repo omni-invest-dashboard.
+// GET tidak diproteksi — konsisten dengan GET /api/clients (dashboard read-only).
+// ==============================
+exports.getClientStats = async (req, res) => {
+  try {
+    const data = await getClientStats(req.query.hours)
+    return res.json({ success: true, data })
+  } catch (err) {
+    console.error('[CLIENT_STATS_ERROR]', err)
     return res.status(500).json({
       success: false,
       message: 'internal error'

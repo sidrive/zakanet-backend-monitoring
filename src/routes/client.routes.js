@@ -8,6 +8,7 @@ const { apiKeyAuth } = require('../middleware/apiKeyAuth')
 // middleware/apiKeyAuth.js untuk kenapa proteksi ini opt-in.
 router.post('/', apiKeyAuth, controller.createClient)
 router.get('/', controller.getClients)
+router.get('/stats', controller.getClientStats)
 router.patch('/:id/inactive', apiKeyAuth, controller.setInactive)
 router.patch('/:id/activate', apiKeyAuth, controller.activate)
 router.patch('/:id/location', apiKeyAuth, controller.updateLocation)
