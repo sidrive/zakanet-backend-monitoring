@@ -7,6 +7,7 @@ const clusterRoutes = require('./routes/cluster.routes')
 const syncRoutes = require('./routes/sync.routes')
 const activityRoutes = require('./routes/activity.routes')
 const maintenanceRoutes = require('./routes/maintenance.routes')
+const proxmoxRoutes = require('./routes/proxmox.routes')
 
 const app = express()
 
@@ -23,6 +24,7 @@ app.use("/api/clusters", clusterRoutes)
 app.use('/api/sync', syncRoutes)
 app.use('/api/activity', activityRoutes)
 app.use('/api/maintenance', maintenanceRoutes)
+app.use('/api/proxmox', proxmoxRoutes)
 
 // Fallback 404 JSON — tanpa ini, route yang tidak match (mis. endpoint baru
 // yang belum ke-load karena proses belum di-restart setelah deploy) balik
