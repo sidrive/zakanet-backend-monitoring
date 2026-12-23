@@ -95,7 +95,8 @@ function computeStats({ events, clients, windowHours, nowMs }) {
       // itu device sengaja dimatikan, bukan gangguan)
       if (ev.from === 'online' && ev.to === 'offline') {
         incidentsTotal += 1
-        const idx = windowHours - 1 - Math.floor((at - windowStart) / hourMs)
+        // index 0 = jam paling lama, terakhir = jam berjalan (kontrak handoff §2.2)
+        const idx = Math.floor((at - windowStart) / hourMs)
         if (idx >= 0 && idx < windowHours) incidentsByHour[idx] += 1
       }
 
@@ -180,9 +181,11 @@ async function getClientStats(hoursParam) {
   result.generated_at = toIsoWib(now)
 
   // Histori belum terkumpul penuh → label "sejak ..." di UI
-  if (firstEventMs !== null && firstEventMs > windowStart) {
+  // Belum ada event sama sekali (fitur baru di-deploy) juga dianggap partial:
+  // angka di atas hanya asumsi dari status sekarang.
+  if (firstEventMs === null || firstEventMs > windowStart) {
     result.partial = true
-    result.since = toIsoWib(firstEventMs)
+    result.since = toIsoWib(firstEventMs ?? now)
   }
 
   cache = { expires: now + CACHE_TTL_MS, key, data: result }

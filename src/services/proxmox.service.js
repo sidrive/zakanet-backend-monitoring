@@ -266,7 +266,11 @@ function buildSummary({ clusterStatus, resources, nodeData, sourceUrl, nowMs, wa
       const startedMs = (t.starttime || 0) * 1000
       if (!startedMs || startedMs < windowStart) continue
       if (!lastStarted || startedMs > lastStarted) lastStarted = startedMs
-      const ok = t.status === 'OK'
+      // Task yang masih berjalan belum punya endtime/status — jangan
+      // dihitung gagal (backup jam 02:00 yang sedang jalan bukan alarm).
+      if (!t.endtime || !t.status) continue
+      // "WARNINGS: n" = backup selesai dengan peringatan, bukan gagal
+      const ok = t.status === 'OK' || /^WARNINGS/i.test(t.status)
       if (ok) backupOk += 1
       else {
         backupFailed += 1
@@ -292,7 +296,8 @@ function buildSummary({ clusterStatus, resources, nodeData, sourceUrl, nowMs, wa
       for (const d of detail.disks) {
         disksTotal += 1
         const health = d.health || 'UNKNOWN'
-        if (health === 'PASSED') {
+        // smartctl: ATA/NVMe melapor "PASSED", SAS melapor "OK"
+        if (health === 'PASSED' || health === 'OK') {
           // wearout: persen sisa umur (0–100); hanya SSD smart yang punya nilai
           if (Number.isFinite(d.wearout) && d.wearout <= 10) {
             diskIssues.push({ node: nodeName, disk: d.devpath || d.name || d.model || null,
@@ -356,8 +361,11 @@ async function collectSummary() {
   const sourceUrl = await pickSource(caCert) // failover di sini; sisanya langsung ke node ini
   const warnings = []
 
+  // Tanpa /cluster/status tidak ada daftar node sama sekali — respons kosong
+  // ("0/0 node") menyesatkan, jadi gagal di sini diperlakukan seperti Proxmox
+  // tak terjangkau (cache lama → stale:true, belum ada cache → 503).
   const clusterStatus = await pveRequest(sourceUrl, '/cluster/status', caCert)
-    .catch((e) => { warnings.push(`cluster/status: ${e.message}`); return [] })
+    .catch((e) => { throw unreachableError(`cluster/status: ${e.message}`) })
   const resources = await pveRequest(sourceUrl, '/cluster/resources', caCert)
     .catch((e) => { warnings.push(`cluster/resources: ${e.message}`); return [] })
 
