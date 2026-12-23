@@ -1,13 +1,14 @@
 const express = require('express')
 const router = express.Router()
-const { apiKeyAuth } = require('../middleware/apiKeyAuth')
 const proxmox = require('../services/proxmox.service')
 
 // Kontrak: docs/handoff/kiosk-data-api.md §1 (repo omni-invest-dashboard).
 // Read-only — token PVEAuditor di Proxmox memang tidak punya izin tulis, dan
 // tidak boleh ada endpoint yang meneruskan aksi (start/stop VM).
-// Ikut middleware API_KEY opt-in yang sama dengan endpoint lain.
-router.get('/summary', apiKeyAuth, async (req, res) => {
+// GET sengaja tanpa apiKeyAuth — sama seperti GET /api/clients: dashboard
+// kiosk read-only harus bisa baca tanpa key (lihat catatan di
+// client.routes.js & middleware/apiKeyAuth.js). CORS global di app.js.
+router.get('/summary', async (req, res) => {
   try {
     const data = await proxmox.getSummary()
     return res.json({ success: true, data })
