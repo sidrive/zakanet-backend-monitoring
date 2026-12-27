@@ -13,13 +13,11 @@
  * Cache 60 detik.
  */
 const { db } = require('./firestore.service')
-const { COLLECTION } = require('./status-event.service')
+const { COLLECTION, onEventRecorded } = require('./status-event.service')
 const { getAllClientStates } = require('./state.service')
 
-// Cache lebih panjang dari polling frontend (60s) supaya query Firestore
-// tidak jalan tiap poll — pelari kuota-baca harian (kontributor utama:
-// dokumen events yang dibaca ulang setiap hit). Env override untuk uji.
-const CACHE_TTL_MS = parseInt(process.env.CLIENT_STATS_CACHE_TTL_MS, 10) || 5 * 60 * 1000
+// Cache respons pendek (compute sekarang dari memory — tidak ada biaya baca)
+const CACHE_TTL_MS = parseInt(process.env.CLIENT_STATS_CACHE_TTL_MS, 10) || 60 * 1000
 let cache = { expires: 0, key: null, data: null }
 
 // ── Helper waktu ──
@@ -134,7 +132,75 @@ function VALID(s) {
 }
 
 // ═══════════════════════════════════════════
-// QUERY FIRESTORE + CACHE
+// EVENT BUFFER IN-MEMORY + CACHE
+// ═══════════════════════════════════════════
+// Koleksi status_events hanya ditulis proses ini (recordStatusEvent), jadi
+// buffer memory = sumber lengkap untuk stats — TANPA membaca ulang semua
+// dokumen tiap poll. Pola baca sebelumnya (12×/jam × 500-700 event) terbukti
+// 6–8,5rb read/jam → menghabiskan kuota Firestore project zakanet-monitoring.
+const EVENT_BUFFER_SPAN_MS = 7 * 24 * 60 * 60 * 1000 // window maksimum (hours=168)
+let eventBuffer = null   // null = belum di-load dari Firestore
+let firstEventAtMs       // undefined = belum diketahui; null = koleksi kosong
+let loadingEvents = null
+const pendingEvents = [] // event masuk lewat hook sebelum buffer selesai load
+
+const evKey = (e) => `${e.client_id}|${e.from}|${e.to}|${e.atMs}`
+
+// Event baru dari recordStatusEvent langsung masuk buffer (realtime, tanpa baca)
+onEventRecorded((ev) => {
+  if (eventBuffer !== null) eventBuffer.push(ev)
+  else pendingEvents.push(ev)
+})
+
+/** Load buffer sekali (per startup): events 7 hari terakhir + event pertama koleksi.
+ * Throw jika Firestore gagal → pemanggil 500 dan buffer tetap null (retry di panggilan berikutnya). */
+async function ensureEventsLoaded() {
+  if (eventBuffer !== null) return
+  if (loadingEvents) return loadingEvents
+  loadingEvents = (async () => {
+    const since = new Date(Date.now() - EVENT_BUFFER_SPAN_MS)
+    const snap = await db.collection(COLLECTION)
+      .where('at', '>=', since)
+      .orderBy('at', 'asc')
+      .get()
+    const loaded = snap.docs.map((d) => {
+      const v = d.data()
+      return {
+        client_id: v.client_id,
+        from: v.from,
+        to: v.to,
+        atMs: v.at && v.at.toMillis ? v.at.toMillis() : 0
+      }
+    }).filter((e) => e.atMs > 0)
+
+    // Gabungkan event yang masuk lewat hook selama load (dedupe)
+    const seen = new Set(loaded.map(evKey))
+    for (const ev of pendingEvents) {
+      if (!seen.has(evKey(ev))) { loaded.push(ev); seen.add(evKey(ev)) }
+    }
+    pendingEvents.length = 0
+    loaded.sort((a, b) => a.atMs - b.atMs)
+
+    // Event pertama koleksi — untuk flag partial/since (1 dokumen, sekali saja)
+    const firstSnap = await db.collection(COLLECTION)
+      .orderBy('at', 'asc')
+      .limit(1)
+      .get()
+    firstEventAtMs = firstSnap.empty
+      ? null
+      : (firstSnap.docs[0].data().at?.toMillis?.() ?? null)
+
+    eventBuffer = loaded
+  })()
+  try {
+    await loadingEvents
+  } finally {
+    loadingEvents = null
+  }
+}
+
+// ═══════════════════════════════════════════
+// STATS (dari buffer memory — 0 read Firestore per poll)
 // ═══════════════════════════════════════════
 async function getClientStats(hoursParam) {
   const windowHours = clampInt(hoursParam, 24, 1, 168)
@@ -145,37 +211,14 @@ async function getClientStats(hoursParam) {
     return cache.data
   }
 
+  await ensureEventsLoaded()
+
   const windowStart = now - windowHours * 60 * 60 * 1000
-  const startTs = new Date(windowStart)
-
-  // Semua event dalam window — index `at` (asc); satu-field index otomatis
-  const evSnap = await db.collection(COLLECTION)
-    .where('at', '>=', startTs)
-    .orderBy('at', 'asc')
-    .get()
-
-  const events = evSnap.docs.map(d => {
-    const v = d.data()
-    return {
-      client_id: v.client_id,
-      from: v.from,
-      to: v.to,
-      atMs: v.at && v.at.toMillis ? v.at.toMillis() : 0
-    }
-  }).filter(e => e.atMs >= windowStart && e.atMs <= now)
-
-  // Event pertama yang PERNAH tercatat — untuk flag `partial`/`since`
-  const firstSnap = await db.collection(COLLECTION)
-    .orderBy('at', 'asc')
-    .limit(1)
-    .get()
-
-  const firstEventMs = firstSnap.empty ? null : firstSnap.docs[0].data().at?.toMillis?.() ?? null
+  const events = eventBuffer.filter((e) => e.atMs >= windowStart && e.atMs <= now)
 
   // Status + nama client SEKARANG dari memory state (source of truth realtime,
   // diisi loadInitialMetadata dari Firestore saat start + terus terupdate oleh
-  // ping/offline-detector). JANGAN baca collection 'clients' di sini — pola baca
-  // 1.440×/hari × N dokumen itulah yang makan kuota baca harian project ini.
+  // ping/offline-detector). JANGAN baca collection 'clients' di sini.
   const clients = (getAllClientStates() || []).map(c => ({
     client_id: c.client_id,
     name: c.name || null,
@@ -188,6 +231,7 @@ async function getClientStats(hoursParam) {
   // Histori belum terkumpul penuh → label "sejak ..." di UI
   // Belum ada event sama sekali (fitur baru di-deploy) juga dianggap partial:
   // angka di atas hanya asumsi dari status sekarang.
+  const firstEventMs = firstEventAtMs ?? null
   if (firstEventMs === null || firstEventMs > windowStart) {
     result.partial = true
     result.since = toIsoWib(firstEventMs ?? now)
@@ -197,4 +241,4 @@ async function getClientStats(hoursParam) {
   return result
 }
 
-module.exports = { getClientStats, computeStats, toIsoWib, clampInt }
+module.exports = { getClientStats, computeStats, toIsoWib, clampInt, ensureEventsLoaded }

@@ -34,12 +34,19 @@ async function recordStatusEvent(clientId, from, to) {
     if (!clientId || !VALID_STATUSES.has(from) || !VALID_STATUSES.has(to)) return
     if (from === to) return // bukan transisi
 
+    const atMs = Date.now()
     await db.collection(COLLECTION).add({
       client_id: clientId,
       from,
       to,
       at: Timestamp.now()
     })
+    // Kabari buffer memory (best-effort, sinkron setelah write sukses)
+    try {
+      _eventHooks.forEach(fn => fn({ client_id: clientId, from, to, atMs }))
+    } catch (err) {
+      console.error('[STATUS_EVENT_HOOK_ERROR]', err.message)
+    }
   } catch (err) {
     console.error('[STATUS_EVENT_ERROR]', err.message)
   }
@@ -78,6 +85,17 @@ async function cleanupOldEvents() {
   }
 }
 
+// ── Event buffer in-memory (konsumen: client-stats.service) ──
+// Satu-satunya penulis koleksi ini adalah proses ini (recordStatusEvent),
+// jadi buffer memory = sumber lengkap untuk perhitungan stats — TANPA
+// membaca ulang seluruh dokumen tiap poll (pola baca 6-8,5rb/jam yang
+// menghabiskan kuota Firestore project).
+const _eventHooks = []
+
+function onEventRecorded(fn) {
+  _eventHooks.push(fn)
+}
+
 function startRetentionJob() {
   // Jalankan sekali saat start, lalu harian
   cleanupOldEvents()
@@ -85,4 +103,4 @@ function startRetentionJob() {
   console.log('🧹 Status event retention job started (30 hari)')
 }
 
-module.exports = { recordStatusEvent, cleanupOldEvents, startRetentionJob, COLLECTION }
+module.exports = { recordStatusEvent, cleanupOldEvents, startRetentionJob, onEventRecorded, COLLECTION }
