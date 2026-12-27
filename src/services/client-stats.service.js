@@ -14,8 +14,12 @@
  */
 const { db } = require('./firestore.service')
 const { COLLECTION } = require('./status-event.service')
+const { getAllClientStates } = require('./state.service')
 
-const CACHE_TTL_MS = 60 * 1000
+// Cache lebih panjang dari polling frontend (60s) supaya query Firestore
+// tidak jalan tiap poll — pelari kuota-baca harian (kontributor utama:
+// dokumen events yang dibaca ulang setiap hit). Env override untuk uji.
+const CACHE_TTL_MS = parseInt(process.env.CLIENT_STATS_CACHE_TTL_MS, 10) || 5 * 60 * 1000
 let cache = { expires: 0, key: null, data: null }
 
 // ── Helper waktu ──
@@ -168,13 +172,14 @@ async function getClientStats(hoursParam) {
 
   const firstEventMs = firstSnap.empty ? null : firstSnap.docs[0].data().at?.toMillis?.() ?? null
 
-  // Status + nama client SEKARANG dari dokumen clients (source of truth untuk
-  // kondisi kini; memory state bisa kedaluwarsa untuk client yang tidak ping)
-  const clientSnap = await db.collection('clients').get()
-  const clients = clientSnap.docs.map(d => ({
-    client_id: d.id,
-    name: d.data().name || null,
-    status: d.data().status || 'offline'
+  // Status + nama client SEKARANG dari memory state (source of truth realtime,
+  // diisi loadInitialMetadata dari Firestore saat start + terus terupdate oleh
+  // ping/offline-detector). JANGAN baca collection 'clients' di sini — pola baca
+  // 1.440×/hari × N dokumen itulah yang makan kuota baca harian project ini.
+  const clients = (getAllClientStates() || []).map(c => ({
+    client_id: c.client_id,
+    name: c.name || null,
+    status: c.status || 'offline'
   }))
 
   const result = computeStats({ events, clients, windowHours, nowMs: now })
