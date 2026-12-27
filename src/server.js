@@ -18,6 +18,16 @@ const { saveClientsMeta } = require('./services/sqlite.service')
 // SQLite (clients_meta / client_state) — client tetap terlihat & tetap di-ping
 // walau Firestore sedang limit. Retry berikutnya menyegarkan dari Firestore.
 async function loadMetadataWithRetry() {
+  // FALLBACK lokal DULU (instan) — client langsung terlihat tanpa menunggu
+  // Firestore yang bisa menggantung ~60 detik saat kuota/limit.
+  try {
+    if ((getAllClientStates() || []).length === 0) {
+      await loadInitialMetadataFromLocal()
+    }
+  } catch (e) {
+    console.error('[STATE_LOCAL_FALLBACK]', e.message)
+  }
+
   try {
     await loadInitialMetadata(db)
     await syncWithFirestore(db)
@@ -30,12 +40,6 @@ async function loadMetadataWithRetry() {
     console.error('[STATE_LOAD_RETRY]', e.message)
   }
 
-  // Fallback lokal (kalau ada) — supaya /api/clients tetap terlihat
-  try {
-    await loadInitialMetadataFromLocal()
-  } catch (e) {
-    console.error('[STATE_LOCAL_FALLBACK]', e.message)
-  }
   setTimeout(loadMetadataWithRetry, 2 * 60 * 1000)
 }
 loadMetadataWithRetry()
