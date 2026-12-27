@@ -5,7 +5,6 @@ const {
 
 const { updateClientMeta, updateClientMetaImmediate, addClientLog } = require('../services/firestore.service')
 const { recordStatusEvent } = require('../services/status-event.service')
-const { getFirestore } = require('firebase-admin/firestore')
 
 const MIN_INTERVAL = 5000          // 5 detik rate limit
 const OFFLINE_THRESHOLD = 3        // 3x gagal → offline
@@ -193,19 +192,21 @@ exports.receivePing = async (req, res) => {
     if (statusChanged) {
       const logType = status === 'online' ? 'connect' : 'disconnect'
 
-      const db = getFirestore()
-      const clientSnap = await db.collection('clients').doc(client_id).get()
-
-      const clientData = clientSnap.exists ? clientSnap.data() : {}
-
-      await addClientLog(client_id, {
-        client_name: clientData?.name || '-',
-        ip_address: clientData?.ip_address || '-',
-        type: logType,
-        duration_offline_ms,
-        response_time: rt,
-        latency_level
-      })
+      // BEST-EFFORT — jangan pernah menggagalkan ping kalau Firestore sedang
+      // limit/tak terjangkau. Nama & ip diambil dari memory state (prev) —
+      // tidak perlu baca dokumen clients dari Firestore tiap transisi.
+      try {
+        await addClientLog(client_id, {
+          client_name: prev?.name || '-',
+          ip_address: prev?.ip_address || '-',
+          type: logType,
+          duration_offline_ms,
+          response_time: rt,
+          latency_level
+        })
+      } catch (e) {
+        console.error('[CLIENT_LOG_ERROR]', e.message)
+      }
     }
 
     // ==============================

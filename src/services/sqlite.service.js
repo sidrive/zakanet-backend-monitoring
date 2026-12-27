@@ -25,6 +25,17 @@ function initDB() {
       )
     `)
 
+    // Snapshot metadata client (nama, lat/lng, cluster, ip, status) — fallback
+    // lokal saat Firestore tak terjangkau / kuota habis, supaya daftar client
+    // tetap terlihat & ping-monitor tetap punya sasaran ping.
+    db.run(`
+      CREATE TABLE IF NOT EXISTS clients_meta (
+        client_id TEXT PRIMARY KEY,
+        meta TEXT NOT NULL,
+        updated_at INTEGER
+      )
+    `)
+
     // 2️⃣ Cek kolom yang ada
     db.all(`PRAGMA table_info(client_state)`, [], (err, columns) => {
       if (err) {
@@ -123,10 +134,50 @@ function updateClientStatus(client_id, statusData) {
  })
 }
 
+/**
+ * Simpan snapshot metadata semua client (array state dari memory).
+ * Dipanggil setelah loadInitialMetadata dari Firestore sukses — jadi
+ * snapshot selalu mencerminkan data Firestore terakhir yang berhasil dibaca.
+ */
+function saveClientsMeta(clients) {
+  return new Promise((resolve, reject) => {
+    if (!Array.isArray(clients) || clients.length === 0) return resolve(0)
+    const now = Date.now()
+    db.serialize(() => {
+      db.run('BEGIN TRANSACTION')
+      const stmt = db.prepare(
+        'INSERT INTO clients_meta (client_id, meta, updated_at) VALUES (?, ?, ?) ' +
+        'ON CONFLICT(client_id) DO UPDATE SET meta=excluded.meta, updated_at=excluded.updated_at'
+      )
+      for (const c of clients) {
+        if (!c || !c.client_id) continue
+        stmt.run(c.client_id, JSON.stringify(c), now)
+      }
+      stmt.finalize()
+      db.run('COMMIT', (err) => err ? reject(err) : resolve(clients.length))
+    })
+  })
+}
+
+function getAllClientsMeta() {
+  return new Promise((resolve, reject) => {
+    db.all('SELECT client_id, meta FROM clients_meta', [], (err, rows) => {
+      if (err) return reject(err)
+      const out = []
+      for (const r of rows) {
+        try { out.push(JSON.parse(r.meta)) } catch (_) { /* lewati baris korup */ }
+      }
+      resolve(out)
+    })
+  })
+}
+
 module.exports = {
   initDB,
   upsertClientState,
   getClientState,
   getAllStates,
-  updateClientStatus
+  updateClientStatus,
+  saveClientsMeta,
+  getAllClientsMeta
 }
